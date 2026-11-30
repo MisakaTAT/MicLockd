@@ -142,6 +142,14 @@ class AudioDeviceManager: ObservableObject {
         }
     }
     @Published var isDeviceDisconnected: Bool = false
+    @Published var blockBluetoothInput: Bool = false {
+        didSet {
+            saveSettings()
+            if !isLoadingSettings && blockBluetoothInput {
+                enforceBluetoothInputProtection(sendNotification: false)
+            }
+        }
+    }
     @Published var notificationsEnabled: Bool = true {
         didSet {
             saveSettings()
@@ -195,10 +203,12 @@ class AudioDeviceManager: ObservableObject {
     private let fallbackDeviceUIDKey = "MicLockd.fallbackDeviceUID"
     private let fallbackDeviceNameKey = "MicLockd.fallbackDeviceName"
     private let selectedDeviceUIDKey = "MicLockd.selectedDeviceUID"
+    private let blockBluetoothInputKey = "MicLockd.blockBluetoothInput"
     private let notificationsEnabledKey = "MicLockd.notificationsEnabled"
 
     private var isLoadingSettings = false
     private var isRestoringDefaultDevice = false
+    private var lastNonBluetoothDeviceUID: String?
     private var lastRestoredNotificationDate: Date?
     private let restoredNotificationCooldown: TimeInterval = 3.0
     private var wakeRecheckWorkItem: DispatchWorkItem?
@@ -211,6 +221,9 @@ class AudioDeviceManager: ObservableObject {
         updateCurrentDevice()
         refreshAvailableDevices(suppressNotifications: true)
         restoreLockingOnLaunch()
+        if !isLocked && blockBluetoothInput {
+            enforceBluetoothInputProtection(sendNotification: false)
+        }
         if notificationsEnabled {
             requestNotificationPermission()
         }
@@ -420,18 +433,29 @@ class AudioDeviceManager: ObservableObject {
         }
 
         updateCurrentDevice()
+        if let current = currentDevice, !current.transportType.isBluetooth {
+            lastNonBluetoothDeviceUID = current.uid
+        }
         checkLockedDeviceDisconnection(suppressNotifications: suppressNotifications)
+
+        if blockBluetoothInput {
+            enforceBluetoothInputProtection(sendNotification: !suppressNotifications)
+        }
 
         if isLocked, let lockedUID = lockedDeviceUID, !lockedUID.isEmpty {
             if availableDevices.contains(where: { $0.uid == lockedUID }) {
                 selectedDeviceUID = lockedUID
             }
         } else if let savedSelectedUID = selectedDeviceUID, !savedSelectedUID.isEmpty,
-                  availableDevices.contains(where: { $0.uid == savedSelectedUID }) {
+                  let savedDevice = availableDevices.first(where: { $0.uid == savedSelectedUID }),
+                  !(blockBluetoothInput && savedDevice.transportType.isBluetooth) {
             // Keep existing valid selection
         } else if !currentDeviceUID.isEmpty,
-                  availableDevices.contains(where: { $0.uid == currentDeviceUID }) {
+                  let current = availableDevices.first(where: { $0.uid == currentDeviceUID }),
+                  !(blockBluetoothInput && current.transportType.isBluetooth) {
             selectedDeviceUID = currentDeviceUID
+        } else if blockBluetoothInput, let preferred = preferredNonBluetoothDevice() {
+            selectedDeviceUID = preferred.uid
         } else if let firstDevice = availableDevices.first {
             selectedDeviceUID = firstDevice.uid
         } else {
@@ -442,9 +466,13 @@ class AudioDeviceManager: ObservableObject {
     func selectDevice(uid: String) {
         guard !isLocked else { return }
         guard let device = availableDevices.first(where: { $0.uid == uid }) else { return }
+        guard !(blockBluetoothInput && device.transportType.isBluetooth) else { return }
 
         if setDefaultInputDevice(deviceID: device.id) {
             selectedDeviceUID = uid
+            if !device.transportType.isBluetooth {
+                lastNonBluetoothDeviceUID = uid
+            }
             updateCurrentDevice()
         }
     }
@@ -554,14 +582,88 @@ class AudioDeviceManager: ObservableObject {
         guard !isRestoringDefaultDevice else { return }
 
         guard isLocked else {
-            if !currentDeviceUID.isEmpty,
-               availableDevices.contains(where: { $0.uid == currentDeviceUID }) {
-                selectedDeviceUID = currentDeviceUID
+            if blockBluetoothInput {
+                if currentDevice == nil && !currentDeviceUID.isEmpty {
+                    refreshAvailableDevices(suppressNotifications: false)
+                }
+                if let current = currentDevice, current.transportType.isBluetooth {
+                    enforceBluetoothInputProtection(sendNotification: true)
+                    return
+                }
+            }
+
+            if let current = currentDevice {
+                if !current.transportType.isBluetooth {
+                    lastNonBluetoothDeviceUID = current.uid
+                }
+                selectedDeviceUID = current.uid
             }
             return
         }
 
         enforceActiveTargetDevice(sendNotification: true)
+    }
+
+    private func preferredNonBluetoothDevice(excluding excludedUID: String? = nil) -> AudioDevice? {
+        if let lastUID = lastNonBluetoothDeviceUID,
+           lastUID != excludedUID,
+           let device = availableDevices.first(where: { $0.uid == lastUID && !$0.transportType.isBluetooth }) {
+            return device
+        }
+
+        if let fallbackUID = fallbackDeviceUID,
+           fallbackUID != excludedUID,
+           let device = availableDevices.first(where: { $0.uid == fallbackUID && !$0.transportType.isBluetooth }) {
+            return device
+        }
+
+        return availableDevices
+            .filter { !$0.transportType.isBluetooth && $0.uid != excludedUID }
+            .sorted { lhs, rhs in
+                if lhs.transportType.fallbackPriority != rhs.transportType.fallbackPriority {
+                    return lhs.transportType.fallbackPriority < rhs.transportType.fallbackPriority
+                }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+            .first
+    }
+
+    private func enforceBluetoothInputProtection(sendNotification: Bool) {
+        guard blockBluetoothInput else { return }
+
+        if isLocked {
+            if !isDeviceDisconnected || activeFallbackDevice != nil {
+                return
+            }
+        }
+
+        guard let current = currentDevice, current.transportType.isBluetooth else { return }
+        guard let replacement = preferredNonBluetoothDevice(excluding: current.uid) else { return }
+
+        isRestoringDefaultDevice = true
+        let success = setDefaultInputDevice(deviceID: replacement.id)
+        updateCurrentDevice()
+        isRestoringDefaultDevice = false
+
+        guard success else { return }
+
+        lastNonBluetoothDeviceUID = replacement.uid
+        if !isLocked {
+            selectedDeviceUID = replacement.uid
+        }
+
+        if sendNotification {
+            let now = Date()
+            if let lastDate = lastRestoredNotificationDate,
+               now.timeIntervalSince(lastDate) < restoredNotificationCooldown {
+                return
+            }
+            lastRestoredNotificationDate = now
+            sendNotificationMessage(
+                title: "已拦截蓝牙麦克风",
+                body: "检测到系统切换至蓝牙设备「\(current.name)」，已自动切回「\(replacement.name)」以保持 A2DP 音质。"
+            )
+        }
     }
 
     private func enforceActiveTargetDevice(sendNotification: Bool) {
@@ -582,6 +684,8 @@ class AudioDeviceManager: ObservableObject {
         } else if let fallbackDevice = activeFallbackDevice {
             guard currentDeviceUID != fallbackDevice.uid else { return }
             restoreDefaultInputDevice(to: fallbackDevice, isFallback: true, sendNotification: sendNotification)
+        } else if blockBluetoothInput {
+            enforceBluetoothInputProtection(sendNotification: sendNotification)
         }
     }
 
@@ -617,6 +721,7 @@ class AudioDeviceManager: ObservableObject {
         guard !isLoadingSettings else { return }
 
         userDefaults.set(isLocked, forKey: isLockedKey)
+        userDefaults.set(blockBluetoothInput, forKey: blockBluetoothInputKey)
         userDefaults.set(notificationsEnabled, forKey: notificationsEnabledKey)
 
         if let lockedUID = lockedDeviceUID, !lockedUID.isEmpty {
@@ -655,6 +760,7 @@ class AudioDeviceManager: ObservableObject {
         defer { isLoadingSettings = false }
 
         isLocked = userDefaults.bool(forKey: isLockedKey)
+        blockBluetoothInput = userDefaults.bool(forKey: blockBluetoothInputKey)
 
         if userDefaults.object(forKey: notificationsEnabledKey) != nil {
             notificationsEnabled = userDefaults.bool(forKey: notificationsEnabledKey)
@@ -785,6 +891,8 @@ class AudioDeviceManager: ObservableObject {
         refreshAvailableDevices(suppressNotifications: true)
         if isLocked {
             enforceActiveTargetDevice(sendNotification: false)
+        } else if blockBluetoothInput {
+            enforceBluetoothInputProtection(sendNotification: false)
         }
 
         let workItem = DispatchWorkItem { [weak self] in
@@ -793,6 +901,8 @@ class AudioDeviceManager: ObservableObject {
                 self.refreshAvailableDevices(suppressNotifications: false)
                 if self.isLocked {
                     self.enforceActiveTargetDevice(sendNotification: false)
+                } else if self.blockBluetoothInput {
+                    self.enforceBluetoothInputProtection(sendNotification: false)
                 }
             }
         }

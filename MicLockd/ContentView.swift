@@ -19,6 +19,7 @@ struct ContentView: View {
         .background(backgroundView)
         .animation(.easeInOut(duration: 0.2), value: audioManager.isLocked)
         .animation(.easeInOut(duration: 0.2), value: audioManager.isDeviceDisconnected)
+        .animation(.easeInOut(duration: 0.2), value: audioManager.blockBluetoothInput)
         .onAppear {
             audioManager.refreshLaunchAtLoginStatus()
         }
@@ -40,12 +41,18 @@ private extension ContentView {
         if audioManager.isLocked {
             return audioManager.isDeviceDisconnected ? .red : .green
         }
+        if audioManager.blockBluetoothInput {
+            return .blue
+        }
         return .orange
     }
 
     var statusText: String {
         if audioManager.isLocked {
             return audioManager.isDeviceDisconnected ? "设备断开" : "已锁定"
+        }
+        if audioManager.blockBluetoothInput {
+            return "防蓝牙中"
         }
         return "未锁定"
     }
@@ -59,6 +66,9 @@ private extension ContentView {
                 return "等待锁定的设备重新连接…"
             }
             return "自动守护默认音频输入设备"
+        }
+        if audioManager.blockBluetoothInput {
+            return "拦截蓝牙切入 HFP，保持 A2DP 音质"
         }
         return "选择麦克风后点击下方按钮锁定"
     }
@@ -161,9 +171,9 @@ private extension ContentView {
                 Image(
                     systemName: audioManager.isLocked
                         ? (audioManager.isDeviceDisconnected ? "exclamationmark.circle.fill" : "lock.circle.fill")
-                        : "lock.open.fill"
+                        : (audioManager.blockBluetoothInput ? "checkmark.shield.fill" : "lock.open.fill")
                 )
-                .font(.system(size: audioManager.isLocked ? 14 : 9, weight: .bold))
+                .font(.system(size: (audioManager.isLocked || audioManager.blockBluetoothInput) ? 14 : 9, weight: .bold))
                 .foregroundStyle(statusColor)
             }
             .offset(x: 4, y: 4)
@@ -174,7 +184,7 @@ private extension ContentView {
     var statusPill: some View {
         HStack(spacing: 6) {
             ZStack {
-                if audioManager.isLocked && !audioManager.isDeviceDisconnected {
+                if (audioManager.isLocked && !audioManager.isDeviceDisconnected) || audioManager.blockBluetoothInput {
                     Circle()
                         .fill(statusColor.opacity(0.28))
                         .frame(width: 12, height: 12)
@@ -293,16 +303,19 @@ private extension ContentView {
     var deviceSelectorMenu: some View {
         Menu {
             ForEach(audioManager.availableDevices) { device in
+                let isBlockedBT = !audioManager.isLocked && audioManager.blockBluetoothInput && device.transportType.isBluetooth
                 Button {
                     audioManager.selectDevice(uid: device.uid)
                 } label: {
-                    let labelText = "\(device.name) · \(device.transportType.displayName)"
+                    let suffix = isBlockedBT ? "蓝牙 · 已拦截" : device.transportType.displayName
+                    let labelText = "\(device.name) · \(suffix)"
                     if device.uid == activeSelectedDevice?.uid {
                         Label(labelText, systemImage: "checkmark")
                     } else {
                         Label(labelText, systemImage: device.transportType.symbolName)
                     }
                 }
+                .disabled(isBlockedBT)
             }
         } label: {
             let transport = activeSelectedDevice?.transportType ?? .unknown
@@ -545,9 +558,20 @@ private extension ContentView {
     var preferencesCard: some View {
         VStack(spacing: 0) {
             preferenceRow(
+                icon: "headphones",
+                iconColor: audioManager.blockBluetoothInput ? .blue : .secondary,
+                title: "防蓝牙抢麦",
+                subtitle: "拦截蓝牙耳机切入 HFP，保持 A2DP 高音质",
+                isOn: $audioManager.blockBluetoothInput
+            )
+
+            Divider()
+                .padding(.horizontal, 14)
+
+            preferenceRow(
                 icon: "bell.badge",
                 title: "通知提醒",
-                subtitle: "自动恢复或设备断连时推送通知",
+                subtitle: "自动恢复、拦截蓝牙或断连时推送通知",
                 isOn: $audioManager.notificationsEnabled
             )
 
@@ -572,11 +596,17 @@ private extension ContentView {
         )
     }
 
-    func preferenceRow(icon: String, title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+    func preferenceRow(
+        icon: String,
+        iconColor: Color = .secondary,
+        title: String,
+        subtitle: String,
+        isOn: Binding<Bool>
+    ) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(iconColor)
                 .frame(width: 18)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -647,5 +677,38 @@ private extension ContentView {
             )
         }
         .ignoresSafeArea()
+    }
+}
+
+private struct MicLockdLogoMark: View {
+    private static let brandBlue = Color(.sRGB, red: 25.0 / 255.0, green: 96.0 / 255.0, blue: 253.0 / 255.0, opacity: 1.0)
+    private static let brandGreen = Color(.sRGB, red: 11.0 / 255.0, green: 196.0 / 255.0, blue: 138.0 / 255.0, opacity: 1.0)
+
+    var body: some View {
+        GeometryReader { geometry in
+            let side = min(geometry.size.width, geometry.size.height)
+            let unit = side / 384.0
+            let pillWidth = 100.0 * unit
+            let spacing = 42.0 * unit
+
+            HStack(spacing: spacing) {
+                Capsule()
+                    .fill(Self.brandBlue)
+                    .frame(width: pillWidth, height: 194.0 * unit)
+                    .offset(y: 23.0 * unit)
+
+                Capsule()
+                    .fill(Self.brandGreen)
+                    .frame(width: pillWidth, height: 380.0 * unit)
+
+                Capsule()
+                    .fill(Self.brandBlue)
+                    .frame(width: pillWidth, height: 238.0 * unit)
+                    .offset(y: 5.0 * unit)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .accessibilityHidden(true)
     }
 }

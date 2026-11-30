@@ -104,6 +104,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                 } else {
                     statusTitle = "已锁定：\(audioManager.lockedDeviceName ?? "未知设备")"
                 }
+            } else if audioManager.blockBluetoothInput {
+                statusTitle = "防蓝牙保护中 · 当前：\(audioManager.currentDeviceName)"
             } else {
                 statusTitle = "未锁定 · 当前：\(audioManager.currentDeviceName)"
             }
@@ -120,12 +122,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 
         if let audioManager = audioManager {
             for device in audioManager.availableDevices {
-                let itemTitle = "\(device.name)（\(device.transportType.displayName)）"
-                let item = NSMenuItem(title: itemTitle, action: #selector(selectDevice(_:)), keyEquivalent: "")
+                let isBlockedBT = !audioManager.isLocked && audioManager.blockBluetoothInput && device.transportType.isBluetooth
+                let suffix = isBlockedBT ? "（蓝牙 · 已拦截）" : "（\(device.transportType.displayName)）"
+                let item = NSMenuItem(title: "\(device.name)\(suffix)", action: #selector(selectDevice(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = device.uid
                 item.state = (device.uid == audioManager.selectedDeviceUID) ? .on : .off
-                item.isEnabled = !audioManager.isLocked
+                item.isEnabled = !audioManager.isLocked && !isBlockedBT
                 if let symbol = NSImage(systemSymbolName: device.transportType.symbolName, accessibilityDescription: device.transportType.displayName) {
                     symbol.isTemplate = true
                     item.image = symbol
@@ -160,6 +163,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         lockMenuItem.state = isLocked ? .on : .off
         lockMenuItem.isEnabled = isLocked || (audioManager?.availableDevices.isEmpty == false)
         menu.addItem(lockMenuItem)
+
+        let blockBTItem = NSMenuItem(title: "防蓝牙抢麦", action: #selector(toggleBlockBluetooth), keyEquivalent: "")
+        blockBTItem.target = self
+        blockBTItem.state = (audioManager?.blockBluetoothInput == true) ? .on : .off
+        blockBTItem.isEnabled = audioManager != nil
+        menu.addItem(blockBTItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -199,6 +208,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                 iconName = "lock.fill"
                 description = "MicLockd - 已锁定"
             }
+        } else if audioManager?.blockBluetoothInput == true {
+            iconName = "lock.shield.fill"
+            description = "MicLockd - 防蓝牙抢麦已开启"
         } else {
             iconName = "lock.open"
             description = "MicLockd - 未锁定"
@@ -234,6 +246,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         } else {
             audioManager.startLocking()
         }
+        updateStatusBarIcon()
+    }
+
+    @objc func toggleBlockBluetooth() {
+        audioManager?.blockBluetoothInput.toggle()
         updateStatusBarIcon()
     }
 
@@ -278,6 +295,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             .store(in: &cancellables)
 
         manager.$isDeviceDisconnected
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateStatusBarIcon()
+            }
+            .store(in: &cancellables)
+
+        manager.$blockBluetoothInput
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateStatusBarIcon()
