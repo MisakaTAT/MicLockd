@@ -194,30 +194,104 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         menu.addItem(quitItem)
     }
 
+    private enum StatusBarIconState {
+        case active
+        case inactive
+        case disconnected
+    }
+
     func updateStatusBarIcon() {
         guard let button = statusItem?.button else { return }
 
-        let iconName: String
+        let state: StatusBarIconState
         let description: String
 
         if let audioManager = audioManager, audioManager.isLocked {
             if audioManager.isDeviceDisconnected {
-                iconName = "exclamationmark.triangle.fill"
+                state = .disconnected
                 description = "MicLockd - 锁定设备已断开"
             } else {
-                iconName = "lock.fill"
+                state = .active
                 description = "MicLockd - 已锁定"
             }
         } else if audioManager?.blockBluetoothInput == true {
-            iconName = "lock.shield.fill"
+            state = .active
             description = "MicLockd - 防蓝牙抢麦已开启"
         } else {
-            iconName = "lock.open"
+            state = .inactive
             description = "MicLockd - 未锁定"
         }
 
-        button.image = NSImage(systemSymbolName: iconName, accessibilityDescription: description)
-        button.image?.isTemplate = true
+        button.image = makeMenuBarLogoImage(state: state, accessibilityDescription: description)
+        button.toolTip = description
+    }
+
+    private func makeMenuBarLogoImage(state: StatusBarIconState, accessibilityDescription: String) -> NSImage {
+        let canvasSize = NSSize(width: 18, height: 18)
+        let image = NSImage(size: canvasSize, flipped: true) { rect in
+            let unit: CGFloat = 15.0 / 380.0
+            let pillWidth = 100.0 * unit
+            let spacing = 42.0 * unit
+            let totalWidth = pillWidth * 3.0 + spacing * 2.0
+            let startX = (rect.width - totalWidth) / 2.0
+            let centerY = rect.height / 2.0
+
+            let leftHeight = 194.0 * unit
+            let centerHeight = 380.0 * unit
+            let rightHeight = 238.0 * unit
+
+            let leftRect = NSRect(
+                x: startX,
+                y: centerY + 23.0 * unit - leftHeight / 2.0,
+                width: pillWidth,
+                height: leftHeight
+            )
+            let centerRect = NSRect(
+                x: startX + pillWidth + spacing,
+                y: centerY - centerHeight / 2.0,
+                width: pillWidth,
+                height: centerHeight
+            )
+            let rightRect = NSRect(
+                x: startX + (pillWidth + spacing) * 2.0,
+                y: centerY + 5.0 * unit - rightHeight / 2.0,
+                width: pillWidth,
+                height: rightHeight
+            )
+
+            let alpha: CGFloat = (state == .inactive) ? 0.42 : 1.0
+            NSColor.black.withAlphaComponent(alpha).setFill()
+
+            let radius = pillWidth / 2.0
+            NSBezierPath(roundedRect: leftRect, xRadius: radius, yRadius: radius).fill()
+            NSBezierPath(roundedRect: centerRect, xRadius: radius, yRadius: radius).fill()
+            NSBezierPath(roundedRect: rightRect, xRadius: radius, yRadius: radius).fill()
+
+            if state == .disconnected {
+                let badgeDiameter: CGFloat = 4.2
+                let badgeRect = NSRect(
+                    x: rect.width - badgeDiameter - 0.5,
+                    y: 0.8,
+                    width: badgeDiameter,
+                    height: badgeDiameter
+                )
+                let cutoutRect = badgeRect.insetBy(dx: -1.1, dy: -1.1)
+                if let context = NSGraphicsContext.current?.cgContext {
+                    context.saveGState()
+                    context.setBlendMode(.clear)
+                    NSBezierPath(ovalIn: cutoutRect).fill()
+                    context.restoreGState()
+                }
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: badgeRect).fill()
+            }
+
+            return true
+        }
+
+        image.isTemplate = true
+        image.accessibilityDescription = accessibilityDescription
+        return image
     }
 
     private func resolvedMainWindow() -> NSWindow? {
