@@ -358,8 +358,8 @@ class AudioDeviceManager: ObservableObject {
         launchAtLogin = LoginItemManager.setEnabled(enabled)
     }
 
-    func copyLockedDeviceUID() {
-        guard let uid = lockedDeviceUID, !uid.isEmpty else { return }
+    func copyDeviceUID(_ uid: String) {
+        guard !uid.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(uid, forType: .string)
         didCopyLockedUID = true

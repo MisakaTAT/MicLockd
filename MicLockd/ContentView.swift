@@ -101,6 +101,13 @@ private extension ContentView {
         return "未设置"
     }
 
+    var displayedDeviceUID: String {
+        if audioManager.isLocked, !audioManager.lockedDeviceUIDDisplay.isEmpty {
+            return audioManager.lockedDeviceUIDDisplay
+        }
+        return activeSelectedDevice?.uid ?? ""
+    }
+
     var isCurrentMatchingLock: Bool {
         audioManager.isLocked
             && !audioManager.isDeviceDisconnected
@@ -491,35 +498,37 @@ private extension ContentView {
                         .help(audioManager.currentDeviceName)
                 }
             }
+            .frame(height: 18)
 
-            if audioManager.isLocked && !audioManager.lockedDeviceUIDDisplay.isEmpty {
-                HStack(spacing: 8) {
-                    Text("设备 UID")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text("设备 UID")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
 
-                    Spacer(minLength: 8)
+                Spacer(minLength: 8)
 
-                    Text(audioManager.lockedDeviceUIDDisplay)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                        .help(audioManager.lockedDeviceUIDDisplay)
+                Text(displayedDeviceUID.isEmpty ? "—" : displayedDeviceUID)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(displayedDeviceUID.isEmpty ? "无可用设备" : displayedDeviceUID)
 
-                    Button(action: {
-                        audioManager.copyLockedDeviceUID()
-                    }) {
-                        Image(systemName: audioManager.didCopyLockedUID ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(audioManager.didCopyLockedUID ? .green : .secondary)
-                            .frame(width: 18, height: 18)
-                    }
-                    .buttonStyle(.plain)
-                    .help(audioManager.didCopyLockedUID ? "已复制" : "复制设备 UID")
+                Button(action: {
+                    audioManager.copyDeviceUID(displayedDeviceUID)
+                }) {
+                    Image(systemName: audioManager.didCopyLockedUID ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(audioManager.didCopyLockedUID ? .green : .secondary)
+                        .frame(width: 18, height: 18)
                 }
+                .buttonStyle(.plain)
+                .disabled(displayedDeviceUID.isEmpty)
+                .opacity(displayedDeviceUID.isEmpty ? 0.35 : 1)
+                .help(audioManager.didCopyLockedUID ? "已复制" : "复制设备 UID")
             }
+            .frame(height: 18)
         }
     }
 
