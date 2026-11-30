@@ -1,6 +1,8 @@
-# MicLockd
-
-锁定默认音频输入设备，防止意外切换。
+<div align="center">
+  <img src="images/logo.svg" width="96" height="96" alt="MicLockd Logo" />
+  <h1>MicLockd</h1>
+  <p>锁定默认音频输入设备，防止意外切换。</p>
+</div>
 
 `sudo xattr -d com.apple.quarantine /Applications/MicLockd.app`
 
