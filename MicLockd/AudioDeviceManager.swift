@@ -70,6 +70,7 @@ class AudioDeviceManager: ObservableObject {
         }
     }
     @Published var launchAtLogin: Bool = LoginItemManager.isEnabled
+    @Published var didCopyLockedUID: Bool = false
 
     var lockedDeviceUIDDisplay: String {
         return lockedDeviceUID ?? ""
@@ -355,6 +356,16 @@ class AudioDeviceManager: ObservableObject {
 
     func setLaunchAtLogin(_ enabled: Bool) {
         launchAtLogin = LoginItemManager.setEnabled(enabled)
+    }
+
+    func copyLockedDeviceUID() {
+        guard let uid = lockedDeviceUID, !uid.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(uid, forType: .string)
+        didCopyLockedUID = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.didCopyLockedUID = false
+        }
     }
 
     func setDefaultInputDevice(deviceID: AudioDeviceID) -> Bool {

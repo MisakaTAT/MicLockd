@@ -5,16 +5,20 @@ struct ContentView: View {
     @EnvironmentObject var audioManager: AudioDeviceManager
 
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
             header
-            mainCard
-            settingsBar
-            footerHint
+            deviceCard
+            preferencesCard
+            primaryActionButton
         }
-        .padding(20)
-        .frame(width: 520, height: 500)
-        .fixedSize()
-        .background(background)
+        .padding(.top, 28)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 18)
+        .frame(width: 440)
+        .fixedSize(horizontal: true, vertical: true)
+        .background(backgroundView)
+        .animation(.easeInOut(duration: 0.2), value: audioManager.isLocked)
+        .animation(.easeInOut(duration: 0.2), value: audioManager.isDeviceDisconnected)
         .onAppear {
             audioManager.refreshLaunchAtLoginStatus()
         }
@@ -30,74 +34,7 @@ struct ContentView: View {
 }
 
 private extension ContentView {
-    var headerIconName: String {
-        if audioManager.isLocked {
-            return audioManager.isDeviceDisconnected ? "exclamationmark.triangle.fill" : "lock.fill"
-        }
-        return "lock.open"
-    }
-
-    var headerIconColor: Color {
-        if audioManager.isLocked {
-            return audioManager.isDeviceDisconnected ? .red : .green
-        }
-        return .secondary
-    }
-
-    var header: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.thickMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(.separator, lineWidth: 1)
-                    )
-
-                Image(systemName: headerIconName)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(headerIconColor)
-            }
-            .frame(width: 44, height: 44)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("MicLockd")
-                    .font(.title3)
-                    .fontWeight(.semibold)
-
-                Text("锁定默认音频输入设备")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            statusPill
-        }
-        .frame(height: 44)
-    }
-
-    var statusPill: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 8, height: 8)
-
-            Text(statusText)
-                .font(.subheadline)
-                .fontWeight(.medium)
-        }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 10)
-        .background(.thickMaterial)
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(.separator, lineWidth: 1)
-        )
-        .accessibilityLabel("锁定状态")
-        .accessibilityValue(statusText)
-    }
+    // MARK: - Semantic State
 
     var statusColor: Color {
         if audioManager.isLocked {
@@ -111,6 +48,27 @@ private extension ContentView {
             return audioManager.isDeviceDisconnected ? "设备断开" : "已锁定"
         }
         return "未锁定"
+    }
+
+    var subtitleText: String {
+        if audioManager.isLocked {
+            if audioManager.isDeviceDisconnected {
+                if let fallback = audioManager.activeFallbackDevice {
+                    return "备用守护中 · \(fallback.name)"
+                }
+                return "等待锁定的设备重新连接…"
+            }
+            return "自动守护默认音频输入设备"
+        }
+        return "选择麦克风后点击下方按钮锁定"
+    }
+
+    var activeSelectedDevice: AudioDevice? {
+        if let selected = audioManager.selectedDeviceUID,
+           let match = audioManager.availableDevices.first(where: { $0.uid == selected }) {
+            return match
+        }
+        return audioManager.availableDevices.first
     }
 
     var fallbackCandidateDevices: [AudioDevice] {
@@ -131,234 +89,546 @@ private extension ContentView {
         return fallbackUID
     }
 
-    var mainCard: some View {
-        VStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center) {
-                    Text("输入设备")
-                        .font(.headline)
-                    Spacer()
-                    Button(action: {
-                        audioManager.refreshAvailableDevices()
-                    }) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(audioManager.isLocked)
-                    .help("刷新设备列表")
-                }
-
-                if audioManager.isLocked && audioManager.isDeviceDisconnected {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
-                            .font(.system(size: 14))
-                        Text(audioManager.lockedDeviceName ?? "未知设备")
-                            .foregroundStyle(.primary)
-                            .font(.subheadline)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text("(已断开)")
-                            .foregroundStyle(.red)
-                            .font(.subheadline)
-                    }
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Text(
-                        audioManager.activeFallbackDevice.map {
-                            "已临时使用备用设备「\($0.name)」，原设备重连后将自动切回"
-                        } ?? "锁定的设备已断开，重新连接后将自动切换回该设备"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                } else if audioManager.availableDevices.isEmpty {
-                    Text("未找到可用输入设备")
-                        .foregroundStyle(.secondary)
-                        .font(.subheadline)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Picker("选择设备", selection: Binding(
-                        get: {
-                            if let selected = audioManager.selectedDeviceUID,
-                               audioManager.availableDevices.contains(where: { $0.uid == selected }) {
-                                return selected
-                            }
-                            return audioManager.availableDevices.first?.uid ?? ""
-                        },
-                        set: { audioManager.selectDevice(uid: $0) }
-                    )) {
-                        ForEach(audioManager.availableDevices) { device in
-                            Text(device.name).tag(device.uid)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .disabled(audioManager.isLocked)
-
-                    Text(audioManager.isLocked ? "锁定时无法切换设备（先解锁）" : "选择后会立即设置为默认输入设备")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+    var fallbackDisplayName: String {
+        if let fallbackUID = audioManager.fallbackDeviceUID, !fallbackUID.isEmpty {
+            if let device = fallbackCandidateDevices.first(where: { $0.uid == fallbackUID }) {
+                return device.name
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center, spacing: 12) {
-                    Text("断连备用")
-                        .foregroundStyle(.secondary)
-                        .font(.subheadline)
-                        .frame(width: 90, alignment: .leading)
-
-                    Picker("断连备用设备", selection: Binding(
-                        get: {
-                            if let fallbackUID = audioManager.fallbackDeviceUID,
-                               fallbackCandidateDevices.contains(where: { $0.uid == fallbackUID }) || fallbackUID == disconnectedSavedFallbackUID {
-                                return fallbackUID
-                            }
-                            return ""
-                        },
-                        set: { newUID in
-                            audioManager.selectFallbackDevice(uid: newUID.isEmpty ? nil : newUID)
-                        }
-                    )) {
-                        Text("无（不自动兜底）").tag("")
-                        if let savedUID = disconnectedSavedFallbackUID {
-                            Text("\(audioManager.fallbackDeviceName ?? "已保存设备") (未连接)").tag(savedUID)
-                        }
-                        ForEach(fallbackCandidateDevices) { device in
-                            Text(device.name).tag(device.uid)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .disabled(fallbackCandidateDevices.isEmpty && disconnectedSavedFallbackUID == nil)
-                }
-
-                Text("锁定设备拔出后临时切换至备用麦克风，防止蓝牙耳机回退至低音质模式")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            if fallbackUID == disconnectedSavedFallbackUID {
+                return "\(audioManager.fallbackDeviceName ?? "已保存设备") (未连接)"
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 8) {
-                infoRow(title: "当前输入", value: audioManager.currentDeviceName)
-                infoRow(title: "锁定目标", value: lockedTargetText)
-                if audioManager.isLocked && !audioManager.lockedDeviceUIDDisplay.isEmpty {
-                    infoRow(title: "设备 UID", value: audioManager.lockedDeviceUIDDisplay)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button(action: {
-                if audioManager.isLocked {
-                    audioManager.stopLocking()
-                } else {
-                    audioManager.startLocking()
-                }
-            }) {
-                HStack(spacing: 6) {
-                    Image(systemName: audioManager.isLocked ? "lock.open" : "lock")
-                        .font(.system(size: 14, weight: .medium))
-                    Text(audioManager.isLocked ? "解锁" : "锁定")
-                        .fontWeight(.semibold)
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 32)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(audioManager.isLocked ? .orange : .green)
-            .disabled(!audioManager.isLocked && audioManager.availableDevices.isEmpty)
         }
-        .padding(16)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        return "未设置"
+    }
+
+    var isCurrentMatchingLock: Bool {
+        audioManager.isLocked
+            && !audioManager.isDeviceDisconnected
+            && audioManager.currentDeviceUID == audioManager.lockedDeviceUID
+    }
+
+    // MARK: - Header
+
+    var header: some View {
+        HStack(spacing: 12) {
+            appEmblem
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("MicLockd")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+
+                Text(subtitleText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 8)
+
+            statusPill
+        }
+    }
+
+    var appEmblem: some View {
+        ZStack(alignment: .bottomTrailing) {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            statusColor.opacity(0.20),
+                            statusColor.opacity(0.08)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(statusColor.opacity(0.30), lineWidth: 1)
+                )
+                .frame(width: 44, height: 44)
+                .overlay {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(statusColor)
+                }
+
+            ZStack {
+                Circle()
+                    .fill(Color(nsColor: .windowBackgroundColor))
+                    .frame(width: 18, height: 18)
+
+                Image(
+                    systemName: audioManager.isLocked
+                        ? (audioManager.isDeviceDisconnected ? "exclamationmark.circle.fill" : "lock.circle.fill")
+                        : "lock.open.fill"
+                )
+                .font(.system(size: audioManager.isLocked ? 14 : 9, weight: .bold))
+                .foregroundStyle(statusColor)
+            }
+            .offset(x: 4, y: 4)
+        }
+        .frame(width: 44, height: 44)
+    }
+
+    var statusPill: some View {
+        HStack(spacing: 6) {
+            ZStack {
+                if audioManager.isLocked && !audioManager.isDeviceDisconnected {
+                    Circle()
+                        .fill(statusColor.opacity(0.28))
+                        .frame(width: 12, height: 12)
+                }
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 7, height: 7)
+            }
+
+            Text(statusText)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(statusColor)
+        }
+        .padding(.vertical, 5)
+        .padding(.horizontal, 10)
+        .background(statusColor.opacity(0.12))
+        .clipShape(Capsule())
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.separator, lineWidth: 1)
+            Capsule()
+                .strokeBorder(statusColor.opacity(0.25), lineWidth: 1)
+        )
+        .accessibilityLabel("锁定状态")
+        .accessibilityValue(statusText)
+    }
+
+    // MARK: - Device Card
+
+    var deviceCard: some View {
+        VStack(spacing: 0) {
+            primaryDeviceSection
+                .padding(14)
+
+            Divider()
+                .padding(.horizontal, 14)
+
+            fallbackDeviceRow
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+
+            Divider()
+                .padding(.horizontal, 14)
+
+            statusDetailsSection
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+        }
+        .background(cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.75), lineWidth: 1)
         )
     }
 
-    var settingsBar: some View {
-        HStack(spacing: 16) {
-            Toggle("通知提醒", isOn: $audioManager.notificationsEnabled)
-                .toggleStyle(.checkbox)
-                .font(.subheadline)
+    var primaryDeviceSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 6) {
+                Text("输入设备")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
 
-            Spacer()
-
-            Toggle("开机自启动", isOn: Binding(
-                get: { audioManager.launchAtLogin },
-                set: { enabled in
-                    audioManager.setLaunchAtLogin(enabled)
+                if !audioManager.availableDevices.isEmpty {
+                    Text("\(audioManager.availableDevices.count)")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.primary.opacity(0.06))
+                        .clipShape(Capsule())
                 }
-            ))
-            .toggleStyle(.checkbox)
-            .font(.subheadline)
+
+                Spacer()
+
+                Button(action: {
+                    audioManager.refreshAvailableDevices()
+                }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("刷新")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(audioManager.isLocked ? .tertiary : .secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(audioManager.isLocked ? 0.02 : 0.05))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(audioManager.isLocked)
+                .help("刷新音频输入设备列表")
+            }
+
+            if audioManager.isLocked && audioManager.isDeviceDisconnected {
+                disconnectedBanner
+            } else if audioManager.availableDevices.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "mic.slash")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                    Text("未检测到可用的音频输入设备")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color.primary.opacity(0.04))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            } else {
+                deviceSelectorMenu
+            }
+        }
+    }
+
+    var deviceSelectorMenu: some View {
+        Menu {
+            ForEach(audioManager.availableDevices) { device in
+                Button {
+                    audioManager.selectDevice(uid: device.uid)
+                } label: {
+                    if device.uid == activeSelectedDevice?.uid {
+                        Label(device.name, systemImage: "checkmark")
+                    } else {
+                        Text(device.name)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(audioManager.isLocked ? .green : .accentColor)
+                    .frame(width: 24, height: 24)
+                    .background((audioManager.isLocked ? Color.green : Color.accentColor).opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                Text(activeSelectedDevice?.name ?? "选择输入设备")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(audioManager.isLocked ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Spacer(minLength: 4)
+
+                if audioManager.isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(audioManager.isLocked ? 0.55 : 0.9))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.9), lineWidth: 1)
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .disabled(audioManager.isLocked)
+        .help(audioManager.isLocked ? "已锁定，解锁后可切换目标设备" : "点击选择默认音频输入设备")
+    }
+
+    var disconnectedBanner: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.red)
+
+                Text(audioManager.lockedDeviceName ?? "未知设备")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Spacer(minLength: 4)
+
+                Text("已断开")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.red.opacity(0.12))
+                    .clipShape(Capsule())
+            }
+
+            Text(
+                audioManager.activeFallbackDevice.map {
+                    "已临时切换至备用设备「\($0.name)」，原设备重连后自动切回。"
+                } ?? "原设备重新连接后，将自动恢复锁定并切换回该设备。"
+            )
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.red.opacity(0.22), lineWidth: 1)
+        )
+    }
+
+    var fallbackDeviceRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "shield.lefthalf.filled")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("断连备用")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                Text("主设备拔出时防止蓝牙回退 HFP")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 8)
+
+            Menu {
+                Button {
+                    audioManager.selectFallbackDevice(uid: nil)
+                } label: {
+                    if audioManager.fallbackDeviceUID == nil {
+                        Label("不自动兜底", systemImage: "checkmark")
+                    } else {
+                        Text("不自动兜底")
+                    }
+                }
+
+                if let savedUID = disconnectedSavedFallbackUID {
+                    Divider()
+                    Button {
+                        audioManager.selectFallbackDevice(uid: savedUID)
+                    } label: {
+                        Label("\(audioManager.fallbackDeviceName ?? "已保存设备") (未连接)", systemImage: "checkmark")
+                    }
+                }
+
+                if !fallbackCandidateDevices.isEmpty {
+                    Divider()
+                    ForEach(fallbackCandidateDevices) { device in
+                        Button {
+                            audioManager.selectFallbackDevice(uid: device.uid)
+                        } label: {
+                            if device.uid == audioManager.fallbackDeviceUID {
+                                Label(device.name, systemImage: "checkmark")
+                            } else {
+                                Text(device.name)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(fallbackDisplayName)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(audioManager.fallbackDeviceUID == nil ? .secondary : .primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 155, alignment: .trailing)
+
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .disabled(fallbackCandidateDevices.isEmpty && disconnectedSavedFallbackUID == nil)
+            .help("锁定设备断开时临时切换到的备用麦克风")
+        }
+    }
+
+    var statusDetailsSection: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Text("当前系统默认")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 5) {
+                    if isCurrentMatchingLock {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.green)
+                    }
+                    Text(audioManager.currentDeviceName)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(audioManager.currentDeviceName)
+                }
+            }
+
+            if audioManager.isLocked && !audioManager.lockedDeviceUIDDisplay.isEmpty {
+                HStack(spacing: 8) {
+                    Text("设备 UID")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+
+                    Spacer(minLength: 8)
+
+                    Text(audioManager.lockedDeviceUIDDisplay)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .help(audioManager.lockedDeviceUIDDisplay)
+
+                    Button(action: {
+                        audioManager.copyLockedDeviceUID()
+                    }) {
+                        Image(systemName: audioManager.didCopyLockedUID ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(audioManager.didCopyLockedUID ? .green : .secondary)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help(audioManager.didCopyLockedUID ? "已复制" : "复制设备 UID")
+                }
+            }
+        }
+    }
+
+    // MARK: - Preferences Card
+
+    var preferencesCard: some View {
+        VStack(spacing: 0) {
+            preferenceRow(
+                icon: "bell.badge",
+                title: "通知提醒",
+                subtitle: "自动恢复或设备断连时推送通知",
+                isOn: $audioManager.notificationsEnabled
+            )
+
+            Divider()
+                .padding(.horizontal, 14)
+
+            preferenceRow(
+                icon: "power",
+                title: "开机自启动",
+                subtitle: "登录 macOS 后在菜单栏自动运行",
+                isOn: Binding(
+                    get: { audioManager.launchAtLogin },
+                    set: { audioManager.setLaunchAtLogin($0) }
+                )
+            )
+        }
+        .background(cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.75), lineWidth: 1)
+        )
+    }
+
+    func preferenceRow(icon: String, title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 8)
+
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(.separator, lineWidth: 1)
-        )
     }
 
-    var footerHint: some View {
-        Text(audioManager.isLocked
-             ? "已启用锁定：系统默认输入设备被改动或唤醒后，会自动切回锁定目标。"
-             : "提示：先在上方选择设备，再点击「锁定」按钮。")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 2)
-    }
+    // MARK: - Primary Action Button
 
-    var lockedTargetText: String {
-        return audioManager.lockedDeviceName ?? "—"
-    }
-
-    @ViewBuilder
-    func infoRow(title: String, value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title)
-                .foregroundStyle(.secondary)
-                .font(.subheadline)
-                .frame(width: 90, alignment: .leading)
-            Text(value)
-                .font(.subheadline)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .help(value)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    var primaryActionButton: some View {
+        Button(action: {
+            if audioManager.isLocked {
+                audioManager.stopLocking()
+            } else {
+                audioManager.startLocking()
+            }
+        }) {
+            HStack(spacing: 7) {
+                Image(systemName: audioManager.isLocked ? "lock.open.fill" : "lock.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(audioManager.isLocked ? "解除锁定" : "锁定当前设备")
+                    .font(.system(size: 13.5, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 36)
         }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .tint(audioManager.isLocked ? .orange : .green)
+        .disabled(!audioManager.isLocked && audioManager.availableDevices.isEmpty)
     }
 
-    var background: some View {
-        LinearGradient(
-            colors: [
-                Color.accentColor.opacity(0.20),
-                Color.clear,
-                Color.clear
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+    // MARK: - Surfaces
+
+    var cardBackground: some View {
+        Color(nsColor: .controlBackgroundColor).opacity(0.65)
+            .background(.ultraThinMaterial)
+    }
+
+    var backgroundView: some View {
+        ZStack(alignment: .top) {
+            Color(nsColor: .windowBackgroundColor)
+
+            RadialGradient(
+                colors: [
+                    statusColor.opacity(0.14),
+                    statusColor.opacity(0.04),
+                    Color.clear
+                ],
+                center: .topLeading,
+                startRadius: 10,
+                endRadius: 340
+            )
+        }
         .ignoresSafeArea()
-        .background(Color(NSColor.windowBackgroundColor).ignoresSafeArea())
     }
 }
