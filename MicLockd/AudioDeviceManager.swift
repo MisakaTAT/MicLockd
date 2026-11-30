@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Combine
 import CoreAudio
 import UserNotifications
@@ -33,6 +34,26 @@ class AudioDeviceManager: ObservableObject {
             saveSettings()
         }
     }
+    @Published var fallbackDeviceUID: String? {
+        didSet {
+            if let uid = fallbackDeviceUID, !uid.isEmpty {
+                if let device = availableDevices.first(where: { $0.uid == uid }) {
+                    fallbackDeviceName = device.name
+                }
+            } else {
+                fallbackDeviceName = nil
+            }
+            saveSettings()
+            if !isLoadingSettings && isLocked && isDeviceDisconnected {
+                enforceActiveTargetDevice(sendNotification: false)
+            }
+        }
+    }
+    @Published var fallbackDeviceName: String? {
+        didSet {
+            saveSettings()
+        }
+    }
     @Published var availableDevices: [AudioDevice] = []
     @Published var selectedDeviceUID: String? {
         didSet {
@@ -40,6 +61,15 @@ class AudioDeviceManager: ObservableObject {
         }
     }
     @Published var isDeviceDisconnected: Bool = false
+    @Published var notificationsEnabled: Bool = true {
+        didSet {
+            saveSettings()
+            if !isLoadingSettings && notificationsEnabled {
+                requestNotificationPermission()
+            }
+        }
+    }
+    @Published var launchAtLogin: Bool = LoginItemManager.isEnabled
 
     var lockedDeviceUIDDisplay: String {
         return lockedDeviceUID ?? ""
@@ -52,8 +82,18 @@ class AudioDeviceManager: ObservableObject {
         return "—"
     }
 
+    var activeFallbackDevice: AudioDevice? {
+        guard let fallbackUID = fallbackDeviceUID,
+              !fallbackUID.isEmpty,
+              fallbackUID != lockedDeviceUID else {
+            return nil
+        }
+        return availableDevices.first(where: { $0.uid == fallbackUID })
+    }
+
     private nonisolated(unsafe) var defaultInputListenerBlock: AudioObjectPropertyListenerBlock?
     private nonisolated(unsafe) var devicesListenerBlock: AudioObjectPropertyListenerBlock?
+    private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
     private nonisolated(unsafe) var defaultInputDevicePropertyAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultInputDevice,
         mScope: kAudioObjectPropertyScopeGlobal,
@@ -69,25 +109,34 @@ class AudioDeviceManager: ObservableObject {
     private let isLockedKey = "MicLockd.isLocked"
     private let lockedDeviceUIDKey = "MicLockd.lockedDeviceUID"
     private let lockedDeviceNameKey = "MicLockd.lockedDeviceName"
+    private let fallbackDeviceUIDKey = "MicLockd.fallbackDeviceUID"
+    private let fallbackDeviceNameKey = "MicLockd.fallbackDeviceName"
     private let selectedDeviceUIDKey = "MicLockd.selectedDeviceUID"
+    private let notificationsEnabledKey = "MicLockd.notificationsEnabled"
+
     private var isLoadingSettings = false
     private var isRestoringDefaultDevice = false
     private var lastRestoredNotificationDate: Date?
     private let restoredNotificationCooldown: TimeInterval = 3.0
+    private var wakeRecheckWorkItem: DispatchWorkItem?
 
     init() {
         loadSettings()
         setupDevicesPropertyListener()
         setupDefaultInputDeviceListener()
+        setupWakeObserver()
         updateCurrentDevice()
         refreshAvailableDevices(suppressNotifications: true)
         restoreLockingOnLaunch()
-        requestNotificationPermission()
+        if notificationsEnabled {
+            requestNotificationPermission()
+        }
     }
 
     deinit {
         removeDefaultInputDeviceListener()
         removeDevicesPropertyListener()
+        removeWakeObserver()
     }
 
     func updateCurrentDevice() {
@@ -256,6 +305,12 @@ class AudioDeviceManager: ObservableObject {
         availableDevices = devices.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
+
+        if let fallbackUID = fallbackDeviceUID,
+           let fallbackDevice = availableDevices.first(where: { $0.uid == fallbackUID }) {
+            fallbackDeviceName = fallbackDevice.name
+        }
+
         updateCurrentDevice()
         checkLockedDeviceDisconnection(suppressNotifications: suppressNotifications)
 
@@ -284,6 +339,22 @@ class AudioDeviceManager: ObservableObject {
             selectedDeviceUID = uid
             updateCurrentDevice()
         }
+    }
+
+    func selectFallbackDevice(uid: String?) {
+        if let uid, !uid.isEmpty {
+            fallbackDeviceUID = uid
+        } else {
+            fallbackDeviceUID = nil
+        }
+    }
+
+    func refreshLaunchAtLoginStatus() {
+        launchAtLogin = LoginItemManager.isEnabled
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        launchAtLogin = LoginItemManager.setEnabled(enabled)
     }
 
     func setDefaultInputDevice(deviceID: AudioDeviceID) -> Bool {
@@ -329,6 +400,10 @@ class AudioDeviceManager: ObservableObject {
             updateCurrentDevice()
         }
 
+        if fallbackDeviceUID == device.uid {
+            fallbackDeviceUID = nil
+        }
+
         setupDefaultInputDeviceListener()
         selectedDeviceUID = device.uid
         lockedDeviceName = device.name
@@ -368,21 +443,35 @@ class AudioDeviceManager: ObservableObject {
             return
         }
 
-        guard let lockedUID = lockedDeviceUID, !lockedUID.isEmpty else { return }
-        guard currentDeviceUID != lockedUID else { return }
-
-        var targetDevice = availableDevices.first(where: { $0.uid == lockedUID })
-        if targetDevice == nil {
-            refreshAvailableDevices(suppressNotifications: false)
-            targetDevice = availableDevices.first(where: { $0.uid == lockedUID })
-        }
-
-        guard let lockedDevice = targetDevice else { return }
-
-        restoreDefaultInputDevice(to: lockedDevice, sendNotification: true)
+        enforceActiveTargetDevice(sendNotification: true)
     }
 
-    private func restoreDefaultInputDevice(to device: AudioDevice, sendNotification: Bool) {
+    private func enforceActiveTargetDevice(sendNotification: Bool) {
+        guard isLocked, let lockedUID = lockedDeviceUID, !lockedUID.isEmpty else { return }
+
+        if let lockedDevice = availableDevices.first(where: { $0.uid == lockedUID }) {
+            guard currentDeviceUID != lockedDevice.uid else { return }
+            restoreDefaultInputDevice(to: lockedDevice, isFallback: false, sendNotification: sendNotification)
+            return
+        }
+
+        // Refresh once in case default-input changed before devices callback arrived
+        refreshAvailableDevices(suppressNotifications: false)
+
+        if let lockedDevice = availableDevices.first(where: { $0.uid == lockedUID }) {
+            guard currentDeviceUID != lockedDevice.uid else { return }
+            restoreDefaultInputDevice(to: lockedDevice, isFallback: false, sendNotification: sendNotification)
+        } else if let fallbackDevice = activeFallbackDevice {
+            guard currentDeviceUID != fallbackDevice.uid else { return }
+            restoreDefaultInputDevice(to: fallbackDevice, isFallback: true, sendNotification: sendNotification)
+        }
+    }
+
+    private func restoreDefaultInputDevice(
+        to device: AudioDevice,
+        isFallback: Bool,
+        sendNotification: Bool
+    ) {
         isRestoringDefaultDevice = true
         let success = setDefaultInputDevice(deviceID: device.id)
         updateCurrentDevice()
@@ -397,10 +486,11 @@ class AudioDeviceManager: ObservableObject {
                 return
             }
             lastRestoredNotificationDate = now
-            let deviceName = lockedDeviceName ?? device.name
+            let label = isFallback ? "备用设备" : "锁定的设备"
+            let deviceName = isFallback ? device.name : (lockedDeviceName ?? device.name)
             sendNotificationMessage(
                 title: "设备已恢复",
-                body: "检测到默认输入设备被更改，已自动恢复为锁定的设备「\(deviceName)」。"
+                body: "检测到默认输入设备被更改，已自动恢复为\(label)「\(deviceName)」。"
             )
         }
     }
@@ -409,6 +499,7 @@ class AudioDeviceManager: ObservableObject {
         guard !isLoadingSettings else { return }
 
         userDefaults.set(isLocked, forKey: isLockedKey)
+        userDefaults.set(notificationsEnabled, forKey: notificationsEnabledKey)
 
         if let lockedUID = lockedDeviceUID, !lockedUID.isEmpty {
             userDefaults.set(lockedUID, forKey: lockedDeviceUIDKey)
@@ -420,6 +511,18 @@ class AudioDeviceManager: ObservableObject {
             userDefaults.set(lockedName, forKey: lockedDeviceNameKey)
         } else {
             userDefaults.removeObject(forKey: lockedDeviceNameKey)
+        }
+
+        if let fallbackUID = fallbackDeviceUID, !fallbackUID.isEmpty {
+            userDefaults.set(fallbackUID, forKey: fallbackDeviceUIDKey)
+        } else {
+            userDefaults.removeObject(forKey: fallbackDeviceUIDKey)
+        }
+
+        if let fallbackName = fallbackDeviceName {
+            userDefaults.set(fallbackName, forKey: fallbackDeviceNameKey)
+        } else {
+            userDefaults.removeObject(forKey: fallbackDeviceNameKey)
         }
 
         if let selectedUID = selectedDeviceUID, !selectedUID.isEmpty {
@@ -435,12 +538,26 @@ class AudioDeviceManager: ObservableObject {
 
         isLocked = userDefaults.bool(forKey: isLockedKey)
 
+        if userDefaults.object(forKey: notificationsEnabledKey) != nil {
+            notificationsEnabled = userDefaults.bool(forKey: notificationsEnabledKey)
+        } else {
+            notificationsEnabled = true
+        }
+
         if let savedName = userDefaults.string(forKey: lockedDeviceNameKey) {
             lockedDeviceName = savedName
         }
 
         if let savedUID = userDefaults.string(forKey: lockedDeviceUIDKey), !savedUID.isEmpty {
             lockedDeviceUID = savedUID
+        }
+
+        if let savedFallbackName = userDefaults.string(forKey: fallbackDeviceNameKey) {
+            fallbackDeviceName = savedFallbackName
+        }
+
+        if let savedFallbackUID = userDefaults.string(forKey: fallbackDeviceUIDKey), !savedFallbackUID.isEmpty {
+            fallbackDeviceUID = savedFallbackUID
         }
 
         if let selectedUID = userDefaults.string(forKey: selectedDeviceUIDKey), !selectedUID.isEmpty {
@@ -464,6 +581,9 @@ class AudioDeviceManager: ObservableObject {
 
         guard let device = availableDevices.first(where: { $0.uid == lockedUID }) else {
             isDeviceDisconnected = true
+            if let fallbackDevice = activeFallbackDevice, currentDeviceUID != fallbackDevice.uid {
+                restoreDefaultInputDevice(to: fallbackDevice, isFallback: true, sendNotification: false)
+            }
             print("保存的设备当前未连接，保持锁定状态等待设备重新连接")
             return
         }
@@ -473,7 +593,7 @@ class AudioDeviceManager: ObservableObject {
         isDeviceDisconnected = false
 
         if currentDeviceUID != device.uid {
-            restoreDefaultInputDevice(to: device, sendNotification: false)
+            restoreDefaultInputDevice(to: device, isFallback: false, sendNotification: false)
         }
     }
 
@@ -487,7 +607,7 @@ class AudioDeviceManager: ObservableObject {
             if isDeviceDisconnected {
                 isDeviceDisconnected = false
                 setupDefaultInputDeviceListener()
-                restoreDefaultInputDevice(to: device, sendNotification: false)
+                restoreDefaultInputDevice(to: device, isFallback: false, sendNotification: false)
                 if !suppressNotifications {
                     sendNotificationMessage(
                         title: "设备已重新连接",
@@ -495,20 +615,71 @@ class AudioDeviceManager: ObservableObject {
                     )
                 }
             } else if currentDeviceUID != lockedUID {
-                restoreDefaultInputDevice(to: device, sendNotification: false)
+                restoreDefaultInputDevice(to: device, isFallback: false, sendNotification: false)
             }
         } else {
+            let switchedFallback: AudioDevice?
+            if let fallbackDevice = activeFallbackDevice, currentDeviceUID != fallbackDevice.uid {
+                restoreDefaultInputDevice(to: fallbackDevice, isFallback: true, sendNotification: false)
+                switchedFallback = fallbackDevice
+            } else {
+                switchedFallback = activeFallbackDevice
+            }
+
             if !isDeviceDisconnected {
                 isDeviceDisconnected = true
                 if !suppressNotifications {
                     let deviceName = lockedDeviceName ?? "未知设备"
-                    sendNotificationMessage(
-                        title: "设备已断开连接",
-                        body: "锁定的音频输入设备「\(deviceName)」已断开连接，设备重新连接后将自动切换回该设备。"
-                    )
+                    let body: String
+                    if let fallback = switchedFallback {
+                        body = "锁定的音频输入设备「\(deviceName)」已断开连接，已临时切换至备用设备「\(fallback.name)」，原设备重连后将自动切回。"
+                    } else {
+                        body = "锁定的音频输入设备「\(deviceName)」已断开连接，设备重新连接后将自动切换回该设备。"
+                    }
+                    sendNotificationMessage(title: "设备已断开连接", body: body)
                 }
             }
         }
+    }
+
+    private func setupWakeObserver() {
+        guard wakeObserver == nil else { return }
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemWake()
+            }
+        }
+    }
+
+    private nonisolated func removeWakeObserver() {
+        guard let observer = wakeObserver else { return }
+        NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        wakeObserver = nil
+    }
+
+    private func handleSystemWake() {
+        wakeRecheckWorkItem?.cancel()
+        refreshAvailableDevices(suppressNotifications: true)
+        if isLocked {
+            enforceActiveTargetDevice(sendNotification: false)
+        }
+
+        let workItem = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.refreshAvailableDevices(suppressNotifications: false)
+                if self.isLocked {
+                    self.enforceActiveTargetDevice(sendNotification: false)
+                }
+            }
+        }
+        wakeRecheckWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: workItem)
     }
 
     private func setupDefaultInputDeviceListener() {
@@ -592,6 +763,8 @@ class AudioDeviceManager: ObservableObject {
     }
 
     private func sendNotificationMessage(title: String, body: String) {
+        guard notificationsEnabled else { return }
+
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             guard settings.authorizationStatus == .authorized else {
                 return

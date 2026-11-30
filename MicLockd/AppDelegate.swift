@@ -4,6 +4,27 @@ import ServiceManagement
 import Combine
 import UserNotifications
 
+enum LoginItemManager {
+    static var isEnabled: Bool {
+        SMAppService.mainApp.status == .enabled
+    }
+
+    @discardableResult
+    static func setEnabled(_ enabled: Bool) -> Bool {
+        let service = SMAppService.mainApp
+        do {
+            if enabled {
+                try service.register()
+            } else {
+                try service.unregister()
+            }
+        } catch {
+            print("Failed to \(enabled ? "register" : "unregister") login item: \(error)")
+        }
+        return isEnabled
+    }
+}
+
 class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     var statusItem: NSStatusItem?
     private var statusMenu: NSMenu?
@@ -71,6 +92,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     private func rebuildMenu(_ menu: NSMenu) {
         menu.removeAllItems()
 
+        if let audioManager = audioManager {
+            let statusTitle: String
+            if audioManager.isLocked {
+                if audioManager.isDeviceDisconnected {
+                    if let fallback = audioManager.activeFallbackDevice {
+                        statusTitle = "设备断开 · 备用：\(fallback.name)"
+                    } else {
+                        statusTitle = "设备断开：\(audioManager.lockedDeviceName ?? "未知设备")"
+                    }
+                } else {
+                    statusTitle = "已锁定：\(audioManager.lockedDeviceName ?? "未知设备")"
+                }
+            } else {
+                statusTitle = "未锁定 · 当前：\(audioManager.currentDeviceName)"
+            }
+            let statusHeader = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
+            statusHeader.isEnabled = false
+            menu.addItem(statusHeader)
+            menu.addItem(NSMenuItem.separator())
+        }
+
         let deviceMenu = NSMenu()
         deviceMenu.autoenablesItems = false
         let deviceMenuItem = NSMenuItem(title: "选择设备", action: nil, keyEquivalent: "")
@@ -120,9 +162,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         showWindowItem.target = self
         menu.addItem(showWindowItem)
 
+        let notifyItem = NSMenuItem(title: "通知提醒", action: #selector(toggleNotifications), keyEquivalent: "")
+        notifyItem.target = self
+        notifyItem.state = (audioManager?.notificationsEnabled ?? true) ? .on : .off
+        notifyItem.isEnabled = audioManager != nil
+        menu.addItem(notifyItem)
+
         let loginItem = NSMenuItem(title: "开机自启动", action: #selector(toggleLoginItem), keyEquivalent: "")
         loginItem.target = self
-        loginItem.state = isLoginItemEnabled() ? .on : .off
+        loginItem.state = LoginItemManager.isEnabled ? .on : .off
         menu.addItem(loginItem)
 
         menu.addItem(NSMenuItem.separator())
@@ -184,9 +232,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         updateStatusBarIcon()
     }
 
+    @objc func toggleNotifications() {
+        audioManager?.notificationsEnabled.toggle()
+    }
+
     @objc func toggleLoginItem() {
-        let enabled = isLoginItemEnabled()
-        setLoginItemEnabled(!enabled)
+        if let audioManager {
+            audioManager.setLaunchAtLogin(!LoginItemManager.isEnabled)
+        } else {
+            LoginItemManager.setEnabled(!LoginItemManager.isEnabled)
+        }
     }
 
     @objc func quitApp() {
@@ -225,24 +280,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             .store(in: &cancellables)
 
         updateStatusBarIcon()
-    }
-
-    func isLoginItemEnabled() -> Bool {
-        return SMAppService.mainApp.status == .enabled
-    }
-
-    func setLoginItemEnabled(_ enabled: Bool) {
-        let service = SMAppService.mainApp
-
-        do {
-            if enabled {
-                try service.register()
-            } else {
-                try service.unregister()
-            }
-        } catch {
-            print("Failed to \(enabled ? "register" : "unregister") login item: \(error)")
-        }
     }
 
     nonisolated func userNotificationCenter(
