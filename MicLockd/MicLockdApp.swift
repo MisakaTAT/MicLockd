@@ -5,33 +5,49 @@ import AppKit
 struct MicLockdApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var audioManager = AudioDeviceManager()
-    
+
     var body: some Scene {
-        WindowGroup {
+        Window("MicLockd", id: "main") {
             ContentView()
                 .environmentObject(audioManager)
-                .frame(width: 520, height: 420)
-                .fixedSize()
+                .background(
+                    MainWindowAccessor { window in
+                        appDelegate.registerMainWindow(window)
+                    }
+                )
                 .onAppear {
                     appDelegate.setAudioManager(audioManager)
-                    DispatchQueue.main.async {
-                        if let window = NSApplication.shared.windows.first {
-                            window.styleMask.remove(.resizable)
-                            window.setContentSize(NSSize(width: 520, height: 420))
-                            window.center()
-                            window.isMovableByWindowBackground = true
-                            window.delegate = appDelegate
-                        }
-                    }
-                } 
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
-        .defaultSize(width: 520, height: 420)
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("关于 MicLockd") {
+                    NSApp.orderFrontStandardAboutPanel(nil)
                 }
+            }
+        }
+    }
+}
+
+private struct MainWindowAccessor: NSViewRepresentable {
+    let onResolve: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            if let window = view.window {
+                onResolve(window)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            if let window = nsView.window {
+                onResolve(window)
             }
         }
     }

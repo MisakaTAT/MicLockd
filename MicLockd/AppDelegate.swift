@@ -2,128 +2,80 @@ import AppKit
 import SwiftUI
 import ServiceManagement
 import Combine
-import CoreAudio
+import UserNotifications
 
-class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     var statusItem: NSStatusItem?
-    var popover: NSPopover?
+    private var statusMenu: NSMenu?
+    private weak var mainWindow: NSWindow?
+    private var hasCenteredMainWindow = false
     var audioManager: AudioDeviceManager?
     private var cancellables = Set<AnyCancellable>()
-    
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        UNUserNotificationCenter.current().delegate = self
         setupMenuBar()
-        
-        DispatchQueue.main.async {
-            self.configureWindow()
-        }
-        
-        setupLoginItem()
     }
-    
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let window = NSApplication.shared.windows.first {
-            window.makeKeyAndOrderFront(nil)
-        }
+        showWindow()
         return true
     }
-    
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return false
     }
-    
-    func configureWindow() {
-        if let window = NSApplication.shared.windows.first {
-            window.styleMask.remove(.resizable)
-            window.setContentSize(NSSize(width: 520, height: 420))
+
+    func registerMainWindow(_ window: NSWindow) {
+        guard mainWindow !== window else { return }
+        mainWindow = window
+        window.styleMask.remove(.resizable)
+        window.isMovableByWindowBackground = true
+        window.delegate = self
+
+        if !hasCenteredMainWindow {
             window.center()
-            window.delegate = self
+            hasCenteredMainWindow = true
         }
     }
-    
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
-        
+
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             NSApp.setActivationPolicy(.accessory)
         }
-        
+
         return false
     }
-    
+
     func setupMenuBar() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        
-        if let button = statusItem?.button {
-            button.image = NSImage(systemSymbolName: "mic.slash.fill", accessibilityDescription: "MicLockd")
-            button.image?.isTemplate = true
-            button.action = #selector(togglePopover)
-            button.target = self
-        }
-        
-        updateMenuBar()
-    }
-    
-    @objc func togglePopover() {
-        if let button = statusItem?.button {
-            if popover?.isShown == true {
-                popover?.performClose(nil)
-            } else {
-                if popover == nil, let audioManager = audioManager {
-                    popover = NSPopover()
-                    popover?.contentSize = NSSize(width: 520, height: 420)
-                    popover?.behavior = .transient
-                    let contentView = ContentView()
-                        .environmentObject(audioManager)
-                    popover?.contentViewController = NSHostingController(rootView: contentView)
-                }
-                popover?.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            }
-        }
-    }
-    
-    @objc func showWindow() {
-        NSApp.setActivationPolicy(.regular)
-        
-        if let window = NSApplication.shared.windows.first {
-            window.makeKeyAndOrderFront(nil)
-            window.orderFrontRegardless()
-            NSApp.activate(ignoringOtherApps: true)
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-        }
-    }
-    
-    @objc func toggleLock() {
-        guard let audioManager = audioManager else { return }
-        if audioManager.isLocked {
-            audioManager.stopLocking()
-        } else {
-            audioManager.startLocking()
-        }
-        updateMenuBar()
-    }
-    
-    @objc func toggleLoginItem() {
-        let enabled = isLoginItemEnabled()
-        setLoginItemEnabled(!enabled)
-        updateMenuBar()
-    }
-    
-    @objc func quitApp() {
-        NSApplication.shared.terminate(nil)
-    }
-    
-    func updateMenuBar() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem = item
+
         let menu = NSMenu()
-        
+        menu.delegate = self
+        menu.autoenablesItems = false
+        statusMenu = menu
+        item.menu = menu
+
+        updateStatusBarIcon()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusMenu else { return }
+        rebuildMenu(menu)
+    }
+
+    private func rebuildMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+
         let deviceMenu = NSMenu()
+        deviceMenu.autoenablesItems = false
         let deviceMenuItem = NSMenuItem(title: "选择设备", action: nil, keyEquivalent: "")
         deviceMenuItem.submenu = deviceMenu
-        
+
         if let audioManager = audioManager {
             for device in audioManager.availableDevices {
                 let item = NSMenuItem(title: device.name, action: #selector(selectDevice(_:)), keyEquivalent: "")
@@ -133,13 +85,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 item.isEnabled = !audioManager.isLocked
                 deviceMenu.addItem(item)
             }
-            
+
             if audioManager.availableDevices.isEmpty {
                 let item = NSMenuItem(title: "无可用设备", action: nil, keyEquivalent: "")
                 item.isEnabled = false
                 deviceMenu.addItem(item)
             }
-            
+
             deviceMenu.addItem(NSMenuItem.separator())
             let refreshItem = NSMenuItem(title: "刷新设备列表", action: #selector(refreshDevices), keyEquivalent: "")
             refreshItem.target = self
@@ -150,97 +102,138 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item.isEnabled = false
             deviceMenu.addItem(item)
         }
-        
+
         menu.addItem(deviceMenuItem)
         menu.addItem(NSMenuItem.separator())
-        
-        let lockTitle = audioManager?.isLocked == true ? "解锁设备" : "锁定设备"
+
+        let isLocked = audioManager?.isLocked == true
+        let lockTitle = isLocked ? "解锁设备" : "锁定设备"
         let lockMenuItem = NSMenuItem(title: lockTitle, action: #selector(toggleLock), keyEquivalent: "")
         lockMenuItem.target = self
-        lockMenuItem.state = (audioManager?.isLocked == true) ? .on : .off
+        lockMenuItem.state = isLocked ? .on : .off
+        lockMenuItem.isEnabled = isLocked || (audioManager?.availableDevices.isEmpty == false)
         menu.addItem(lockMenuItem)
-        
+
         menu.addItem(NSMenuItem.separator())
-        
+
         let showWindowItem = NSMenuItem(title: "显示窗口", action: #selector(showWindow), keyEquivalent: "")
         showWindowItem.target = self
         menu.addItem(showWindowItem)
-        
+
         let loginItem = NSMenuItem(title: "开机自启动", action: #selector(toggleLoginItem), keyEquivalent: "")
         loginItem.target = self
         loginItem.state = isLoginItemEnabled() ? .on : .off
         menu.addItem(loginItem)
-        
+
         menu.addItem(NSMenuItem.separator())
-        
+
         let quitItem = NSMenuItem(title: "退出", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
-        
-        statusItem?.menu = menu
-        
-        if let button = statusItem?.button, let audioManager = audioManager {
-            let iconName = audioManager.isLocked ? "mic.fill" : "mic.slash.fill"
-            button.image = NSImage(systemSymbolName: iconName, accessibilityDescription: "MicLockd")
-            button.image?.isTemplate = true
+    }
+
+    func updateStatusBarIcon() {
+        guard let button = statusItem?.button else { return }
+
+        let iconName: String
+        let description: String
+
+        if let audioManager = audioManager, audioManager.isLocked {
+            if audioManager.isDeviceDisconnected {
+                iconName = "exclamationmark.triangle.fill"
+                description = "MicLockd - 锁定设备已断开"
+            } else {
+                iconName = "lock.fill"
+                description = "MicLockd - 已锁定"
+            }
+        } else {
+            iconName = "lock.open"
+            description = "MicLockd - 未锁定"
+        }
+
+        button.image = NSImage(systemSymbolName: iconName, accessibilityDescription: description)
+        button.image?.isTemplate = true
+    }
+
+    private func resolvedMainWindow() -> NSWindow? {
+        if let mainWindow {
+            return mainWindow
+        }
+        return NSApp.windows.first { window in
+            window.canBecomeMain && !(window is NSPanel)
         }
     }
-    
+
+    @objc func showWindow() {
+        NSApp.setActivationPolicy(.regular)
+
+        if let window = resolvedMainWindow() {
+            window.makeKeyAndOrderFront(nil)
+            window.orderFrontRegardless()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc func toggleLock() {
+        guard let audioManager = audioManager else { return }
+        if audioManager.isLocked {
+            audioManager.stopLocking()
+        } else {
+            audioManager.startLocking()
+        }
+        updateStatusBarIcon()
+    }
+
+    @objc func toggleLoginItem() {
+        let enabled = isLoginItemEnabled()
+        setLoginItemEnabled(!enabled)
+    }
+
+    @objc func quitApp() {
+        NSApplication.shared.terminate(nil)
+    }
+
     @objc func selectDevice(_ sender: NSMenuItem) {
-        if let deviceUID = sender.representedObject as? String {
-            audioManager?.selectDevice(uid: deviceUID)
-            updateMenuBar()
-        }
+        guard let deviceUID = sender.representedObject as? String else { return }
+        audioManager?.selectDevice(uid: deviceUID)
     }
-    
+
     @objc func refreshDevices() {
         audioManager?.refreshAvailableDevices()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            self.updateMenuBar()
-        }
     }
-    
+
     func setAudioManager(_ manager: AudioDeviceManager) {
+        if audioManager === manager {
+            return
+        }
+
         audioManager = manager
-        
+        cancellables.removeAll()
+
         manager.$isLocked
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.updateMenuBar()
+                self?.updateStatusBarIcon()
             }
             .store(in: &cancellables)
-        
-        manager.$availableDevices
+
+        manager.$isDeviceDisconnected
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.updateMenuBar()
+                self?.updateStatusBarIcon()
             }
             .store(in: &cancellables)
-        
-        manager.$selectedDeviceUID
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.updateMenuBar()
-            }
-            .store(in: &cancellables)
-        
-        updateMenuBar()
+
+        updateStatusBarIcon()
     }
-    
-    func setupLoginItem() {
-        if !isLoginItemEnabled() {
-            setLoginItemEnabled(true)
-        }
-    }
-    
+
     func isLoginItemEnabled() -> Bool {
-        let service = SMAppService.mainApp
-        return service.status == .enabled
+        return SMAppService.mainApp.status == .enabled
     }
-    
+
     func setLoginItemEnabled(_ enabled: Bool) {
         let service = SMAppService.mainApp
-        
+
         do {
             if enabled {
                 try service.register()
@@ -250,5 +243,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } catch {
             print("Failed to \(enabled ? "register" : "unregister") login item: \(error)")
         }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
     }
 }
