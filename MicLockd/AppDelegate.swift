@@ -120,11 +120,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 
         if let audioManager = audioManager {
             for device in audioManager.availableDevices {
-                let item = NSMenuItem(title: device.name, action: #selector(selectDevice(_:)), keyEquivalent: "")
+                let itemTitle = "\(device.name)（\(device.transportType.displayName)）"
+                let item = NSMenuItem(title: itemTitle, action: #selector(selectDevice(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = device.uid
                 item.state = (device.uid == audioManager.selectedDeviceUID) ? .on : .off
                 item.isEnabled = !audioManager.isLocked
+                if let symbol = NSImage(systemSymbolName: device.transportType.symbolName, accessibilityDescription: device.transportType.displayName) {
+                    symbol.isTemplate = true
+                    item.image = symbol
+                }
                 deviceMenu.addItem(item)
             }
 

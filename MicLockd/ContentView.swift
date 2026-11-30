@@ -141,25 +141,16 @@ private extension ContentView {
     var appEmblem: some View {
         ZStack(alignment: .bottomTrailing) {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            statusColor.opacity(0.20),
-                            statusColor.opacity(0.08)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                .fill(Color.white)
+                .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(statusColor.opacity(0.30), lineWidth: 1)
+                        .strokeBorder(.black.opacity(0.08), lineWidth: 0.75)
                 )
                 .frame(width: 44, height: 44)
                 .overlay {
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(statusColor)
+                    MicLockdLogoMark()
+                        .frame(width: 26, height: 26)
                 }
 
             ZStack {
@@ -305,20 +296,26 @@ private extension ContentView {
                 Button {
                     audioManager.selectDevice(uid: device.uid)
                 } label: {
+                    let labelText = "\(device.name) · \(device.transportType.displayName)"
                     if device.uid == activeSelectedDevice?.uid {
-                        Label(device.name, systemImage: "checkmark")
+                        Label(labelText, systemImage: "checkmark")
                     } else {
-                        Text(device.name)
+                        Label(labelText, systemImage: device.transportType.symbolName)
                     }
                 }
             }
         } label: {
+            let transport = activeSelectedDevice?.transportType ?? .unknown
+            let iconTint: Color = audioManager.isLocked
+                ? .green
+                : (transport.isBluetooth ? .blue : .accentColor)
+
             HStack(spacing: 10) {
-                Image(systemName: "waveform")
+                Image(systemName: transport.symbolName)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(audioManager.isLocked ? .green : .accentColor)
+                    .foregroundStyle(iconTint)
                     .frame(width: 24, height: 24)
-                    .background((audioManager.isLocked ? Color.green : Color.accentColor).opacity(0.12))
+                    .background(iconTint.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                 Text(activeSelectedDevice?.name ?? "选择输入设备")
@@ -326,6 +323,16 @@ private extension ContentView {
                     .foregroundStyle(audioManager.isLocked ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+
+                if activeSelectedDevice != nil {
+                    Text(transport.displayName)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(transport.isBluetooth ? .blue : .secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background((transport.isBluetooth ? Color.blue : Color.primary).opacity(transport.isBluetooth ? 0.12 : 0.06))
+                        .clipShape(Capsule())
+                }
 
                 Spacer(minLength: 4)
 
@@ -442,10 +449,11 @@ private extension ContentView {
                         Button {
                             audioManager.selectFallbackDevice(uid: device.uid)
                         } label: {
+                            let labelText = "\(device.name) · \(device.transportType.displayName)"
                             if device.uid == audioManager.fallbackDeviceUID {
-                                Label(device.name, systemImage: "checkmark")
+                                Label(labelText, systemImage: "checkmark")
                             } else {
-                                Text(device.name)
+                                Label(labelText, systemImage: device.transportType.symbolName)
                             }
                         }
                     }

@@ -4,10 +4,91 @@ import Combine
 import CoreAudio
 import UserNotifications
 
+enum AudioDeviceTransportType: Hashable {
+    case builtIn
+    case usb
+    case bluetooth
+    case continuity
+    case airPlay
+    case virtual
+    case external
+    case unknown
+
+    init(coreAudioTransportType: UInt32) {
+        switch coreAudioTransportType {
+        case kAudioDeviceTransportTypeBuiltIn:
+            self = .builtIn
+        case kAudioDeviceTransportTypeUSB:
+            self = .usb
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE:
+            self = .bluetooth
+        case kAudioDeviceTransportTypeContinuityCaptureWired, kAudioDeviceTransportTypeContinuityCaptureWireless:
+            self = .continuity
+        case kAudioDeviceTransportTypeAirPlay:
+            self = .airPlay
+        case kAudioDeviceTransportTypeVirtual, kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate:
+            self = .virtual
+        case kAudioDeviceTransportTypeThunderbolt,
+             kAudioDeviceTransportTypeHDMI,
+             kAudioDeviceTransportTypeDisplayPort,
+             kAudioDeviceTransportTypePCI,
+             kAudioDeviceTransportTypeFireWire,
+             kAudioDeviceTransportTypeAVB:
+            self = .external
+        default:
+            self = .unknown
+        }
+    }
+
+    var isBluetooth: Bool {
+        self == .bluetooth
+    }
+
+    var displayName: String {
+        switch self {
+        case .builtIn: return "内置"
+        case .usb: return "USB"
+        case .bluetooth: return "蓝牙"
+        case .continuity: return "连续互通"
+        case .airPlay: return "隔空播放"
+        case .virtual: return "虚拟"
+        case .external: return "外接"
+        case .unknown: return "其他"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .builtIn: return "laptopcomputer"
+        case .usb: return "cable.connector"
+        case .bluetooth: return "headphones"
+        case .continuity: return "iphone"
+        case .airPlay: return "airplayaudio"
+        case .virtual: return "waveform"
+        case .external: return "cable.connector"
+        case .unknown: return "mic.fill"
+        }
+    }
+
+    var fallbackPriority: Int {
+        switch self {
+        case .builtIn: return 0
+        case .usb: return 1
+        case .external: return 2
+        case .continuity: return 3
+        case .airPlay: return 4
+        case .unknown: return 5
+        case .virtual: return 6
+        case .bluetooth: return 99
+        }
+    }
+}
+
 struct AudioDevice: Identifiable, Hashable {
     let id: AudioDeviceID
     let name: String
     let uid: String
+    let transportType: AudioDeviceTransportType
 }
 
 class AudioDeviceManager: ObservableObject {
@@ -76,11 +157,12 @@ class AudioDeviceManager: ObservableObject {
         return lockedDeviceUID ?? ""
     }
 
+    var currentDevice: AudioDevice? {
+        availableDevices.first(where: { $0.uid == currentDeviceUID })
+    }
+
     var currentDeviceName: String {
-        if let device = availableDevices.first(where: { $0.uid == currentDeviceUID }) {
-            return device.name
-        }
-        return "—"
+        currentDevice?.name ?? "—"
     }
 
     var activeFallbackDevice: AudioDevice? {
@@ -209,6 +291,30 @@ class AudioDeviceManager: ObservableObject {
         return ""
     }
 
+    func getDeviceTransportType(deviceID: AudioDeviceID) -> AudioDeviceTransportType {
+        var transportType: UInt32 = kAudioDeviceTransportTypeUnknown
+        var propertyAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioObjectGetPropertyData(
+            deviceID,
+            &propertyAddress,
+            0,
+            nil,
+            &size,
+            &transportType
+        )
+
+        guard status == noErr else {
+            return .unknown
+        }
+        return AudioDeviceTransportType(coreAudioTransportType: transportType)
+    }
+
     private func deviceHasInputChannels(deviceID: AudioDeviceID) -> Bool {
         var propertyAddress = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreamConfiguration,
@@ -299,7 +405,8 @@ class AudioDeviceManager: ObservableObject {
                 let uid = getDeviceUID(deviceID: deviceID)
                 guard !uid.isEmpty else { continue }
                 let name = getDeviceName(deviceID: deviceID)
-                devices.append(AudioDevice(id: deviceID, name: name, uid: uid))
+                let transportType = getDeviceTransportType(deviceID: deviceID)
+                devices.append(AudioDevice(id: deviceID, name: name, uid: uid, transportType: transportType))
             }
         }
 
