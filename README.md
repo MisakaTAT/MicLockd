@@ -43,7 +43,7 @@ MicLockd 基于 `CoreAudio` 监听系统默认音频输入设备变更。通过�
 
 ### 下载安装
 
-1. 从 [Releases](https://github.com/MisakaTAT/MicLockd/releases) 下载压缩包，解压后将 `MicLockd.app` 移至 `/Applications` 目录。
+1. 从 [Releases](https://github.com/MisakaTAT/MicLockd/releases) 下载 `MicLockd.dmg`，双击打开后将 `MicLockd.app` 拖入 `Applications` 目录。
 2. 应用使用 Ad-hoc 签名，首次运行如遇系统隔离拦截，可在终端执行以下命令移除隔离属性：
 
 ```bash
